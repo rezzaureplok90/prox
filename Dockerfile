@@ -1,12 +1,7 @@
-FROM node:8.6
-
-RUN mkdir -p /usr/src/app
-WORKDIR /usr/src/app
-
-COPY package.json /usr/src/app/
-
-RUN npm install
-
-COPY server.js /usr/src/app/
-
-CMD [ "node", "server" ]
+FROM node:22-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm install --omit=dev
+COPY server.js ./
+EXPOSE 443/tcp
+CMD ["node", "server.js"]
