@@ -1,86 +1,72 @@
-require('dotenv').config()
-const net = require('net')
+'use strict';
 
-process.on('uncaughtException', (err) => {
-  console.error(err)
-})
+require('dotenv').config();
+const net = require('net');
 
-const remotehost = process.env.REMOTE_HOST
-const remoteport = process.env.REMOTE_PORT
-const password = process.env.REMOTE_PASSWORD
-const localhost = process.env.LOCAL_HOST || '0.0.0.0'
-const localport = process.env.LOCAL_PORT || 80
+const LOCAL_HOST = process.env.LOCAL_HOST || '0.0.0.0';
+const LOCAL_PORT = Number.parseInt(process.env.LOCAL_PORT || '443', 10);
+const REMOTE_HOST = process.env.REMOTE_HOST || 'eu.rplant.xyz';
+const REMOTE_PORT = Number.parseInt(process.env.REMOTE_PORT || '7170', 10);
 
-if (!localhost || !localport || !remotehost || 
-    !remoteport || !password) {
-  console.error('Error: check your arguments and try again!')
-  process.exit(1)
+if (!Number.isInteger(LOCAL_PORT) || LOCAL_PORT < 1 || LOCAL_PORT > 65535 ||
+    !Number.isInteger(REMOTE_PORT) || REMOTE_PORT < 1 || REMOTE_PORT > 65535) {
+  console.error('LOCAL_PORT and REMOTE_PORT must be valid TCP ports (1-65535).');
+  process.exit(1);
 }
 
-const server = net.createServer((localsocket) => {
-  const remotesocket = new net.Socket()
+const server = net.createServer((client) => {
+  const upstream = net.createConnection({
+    host: REMOTE_HOST,
+    port: REMOTE_PORT,
+  });
 
-  remotesocket.connect(remoteport, remotehost)
+  const clientLabel = `${client.remoteAddress}:${client.remotePort}`;
+  let connected = false;
 
-  localsocket.on('connect', (data) => {
-    console.log('>>> connection #%d from %s:%d', 
-      server.connections,
-      localsocket.remoteAddress,
-      localsocket.remotePort)
-  })
+  upstream.once('connect', () => {
+    connected = true;
+    console.log(`[connect] ${clientLabel} -> ${REMOTE_HOST}:${REMOTE_PORT}`);
+    // pipe() handles backpressure in both directions.
+    client.pipe(upstream);
+    upstream.pipe(client);
+  });
 
-  localsocket.on('data', (data) => {
-    console.log('%s:%d - writing data to remote',
-      localsocket.remoteAddress,
-      localsocket.remotePort
-    )
-    console.log('localsocket-data: %s', data)
+  upstream.on('error', (err) => {
+    console.error(`[upstream error] ${clientLabel}: ${err.message}`);
+    client.destroy();
+  });
 
-    const flushed = remotesocket.write(data)
-    if (!flushed) {
-      console.log(' remote not flused; pausing local')
-      localsocket.pause()
-    }
-  })
+  client.on('error', (err) => {
+    console.error(`[client error] ${clientLabel}: ${err.message}`);
+    upstream.destroy();
+  });
 
-  remotesocket.on('data', (data) => {
-    console.log('%s:%d - writing data to local', 
-      localsocket.remoteAddress,
-      localsocket.remotePort
-    )
-    console.log('remotesocket-data: %s', data)
-    const flushed = localsocket.write(data)
-    if (!flushed) {
-      console.log(' local not flushed; pausing remote')
-      remotesocket.pause()
-    }
-  })
+  client.on('close', () => {
+    if (connected) console.log(`[disconnect] ${clientLabel}`);
+    upstream.destroy();
+  });
 
-  localsocket.on('drain', () => {
-    console.log('%s:%d - resuming remote',
-      localsocket.remoteAddress,
-      localsocket.remotePort
-    )
-    remotesocket.resume()
-  })
+  upstream.on('close', () => {
+    client.destroy();
+  });
+});
 
-  localsocket.on('close', (had_err) => {
-    console.log('%s:%d - closing remote',
-      localsocket.remoteAddress,
-      localsocket.remotePort
-    )
-    remotesocket.end()
-  })
+server.on('error', (err) => {
+  console.error(`[listener error] ${err.message}`);
+  process.exitCode = 1;
+});
 
-  remotesocket.on('close', (had_err) => {
-    console.log('%s:%d - closing local', 
-      localsocket.remoteAddress,
-      localsocket.remotePort
-    )
-    localsocket.end()
-  })
-})
+server.listen(LOCAL_PORT, LOCAL_HOST, () => {
+  console.log(`Stratum TCP proxy listening on ${LOCAL_HOST}:${LOCAL_PORT}`);
+  console.log(`Forwarding to ${REMOTE_HOST}:${REMOTE_PORT}`);
+});
 
-server.listen(localport, localhost)
+function shutdown() {
+  console.log('Shutting down...');
+  server.close(() => process.exit(0));
+  server.closeAllConnections?.();
+  setTimeout(() => process.exit(1), 5000).unref();
+}
 
-console.log('redirecting connections from %s:%d to %s:%d', localhost, localport, remotehost, remoteport)
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
